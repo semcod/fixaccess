@@ -3,6 +3,11 @@ import errno
 import io
 import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from types import SimpleNamespace
 import unittest
@@ -227,6 +232,83 @@ class TestEngine(unittest.TestCase):
                 cli.main(args)
             self.assertEqual(exc.exception.code, 2)
         self.assertFalse(self.writes)
+
+    def test_report_schema_and_digest(self):
+        report = run(apply=True, only="x11")
+        schema_path = Path(__file__).resolve().parents[1] / "schemas" / "report.v1.schema.json"
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema"], e.REPORT_SCHEMA)
+        self.assertEqual(set(report.keys()), set(schema["required"]))
+        self.assertEqual(report["report_sha256"], e.report_digest(report))
+        self.assertEqual(len(report["report_sha256"]), 64)
+        row = report["results"][0]
+        self.assertIn(row["status"], e.REPORT_STATUSES)
+        self.assertEqual(set(row.keys()), set(schema["properties"]["results"]["items"]["required"]))
+        self.assertTrue(row["readback_ok"])
+        try:
+            import jsonschema
+            jsonschema.validate(report, schema)
+        except ModuleNotFoundError:
+            pass
+
+    def test_partial_readback_oserror_preserved(self):
+        before = dict(self.state)
+        after_chown = dict(self.state, uid=0, gid=0, ctime_ns=2)
+        with patch.object(e, "_stat", side_effect=[before, after_chown, OSError(errno.EIO, "lost")]), \
+                patch.object(e, "_check_binding", return_value=None), \
+                patch("os.fchmod", side_effect=OSError(errno.EPERM, "restricted")):
+            report = run(apply=True, only="x11")
+        self.assertEqual(report["exit_code"], 5)
+        self.assertEqual(report["report_sha256"], e.report_digest(report))
+        row = report["results"][0]
+        self.assertEqual((row["status"], row["reason"]), ("partial", "EPERM"))
+        self.assertEqual(row["completed"], ["chown"])
+        self.assertIsNone(row["after"])
+        self.assertFalse(row["readback_ok"])
+
+    def test_cotutorial_replay_and_receipt(self):
+        repo = Path(__file__).resolve().parents[1]
+        env = dict(os.environ, PYTHONPATH=str(repo / "src"))
+        replay = subprocess.run(
+            [sys.executable, "-B", "examples/replay.py"],
+            cwd=repo, env=env, capture_output=True, text=True, check=True,
+        )
+        lines = [line for line in replay.stdout.splitlines() if line.strip()]
+        self.assertEqual(lines[-1], "FIXACCESS_REPLAY_OK")
+        summary = json.loads(lines[-2])
+        self.assertEqual(summary["schema"], "semcod.fixaccess.replay/v1")
+        self.assertEqual(summary["version"], report_version := run(only="x11")["version"])
+        self.assertTrue(summary["synthetic"])
+        self.assertFalse(summary["host_repair_attested"])
+        self.assertEqual(len(summary["report_sha256"]), 64)
+        self.assertTrue(report_version)
+        cotut = shutil.which("cotutorial")
+        if cotut:
+            with tempfile.TemporaryDirectory() as tmp:
+                receipt = Path(tmp) / "receipt.json"
+                ran = subprocess.run(
+                    [
+                        cotut, "run", "cotutorial.json",
+                        "--executor", "standard",
+                        "--allow-shell-probes",
+                        "--command-timeout", "60",
+                        "--receipt-out", str(receipt),
+                        "--json",
+                    ],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                )
+                run_payload = json.loads(ran.stdout)
+                self.assertEqual(run_payload["run"]["overall_status"], "completed")
+                self.assertIn("FIXACCESS_REPLAY_OK", json.dumps(run_payload["run"]["step_results"]))
+                receipt_data = json.loads(receipt.read_text(encoding="utf-8"))
+                self.assertEqual(receipt_data["schema"], "cotutorial.run-receipt/v1")
+                verified = subprocess.run(
+                    [cotut, "receipt", "verify", str(receipt), "--json"],
+                    cwd=repo, capture_output=True, text=True, check=True,
+                )
+                v_payload = json.loads(verified.stdout)
+                self.assertTrue(v_payload["ok"])
+                self.assertEqual(v_payload["errors"], [])
 
 
 if __name__ == "__main__":

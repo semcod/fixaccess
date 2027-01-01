@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/semcod/fixaccess/schemas/report.v1.schema.json",
+  "title": "Semcod FixAccess Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "version",
+    "utc",
+    "mode",
+    "results",
+    "counts",
+    "exit_code",
+    "report_sha256"
+  ],
+  "properties": {
+    "schema": { "const": "semcod.fixaccess.report/v1" },
+    "version": { "type": "string", "minLength": 1 },
+    "utc": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["dry-run", "auto"] },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "path",
+          "status",
+          "reason",
+          "before",
+          "after",
+          "plan",
+          "completed",
+          "readback_ok",
+          "expected"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "path": { "type": "string", "minLength": 1 },
+          "status": {
+            "enum": [
+              "ok",
+              "planned",
+              "needs_root",
+              "repaired",
+              "partial",
+              "blocked",
+              "failed",
+              "skipped",
+              "deferred"
+            ]
+          },
+          "reason": { "type": "string" },
+          "before": { "type": ["object", "null"] },
+          "after": { "type": ["object", "null"] },
+          "plan": { "type": "array", "items": { "type": "string" } },
+          "completed": { "type": "array", "items": { "type": "string" } },
+          "readback_ok": { "type": ["boolean", "null"] },
+          "expected": { "type": "object" }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "exit_code": { "type": "integer", "enum": [0, 1, 3, 4, 5] },
+    "report_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

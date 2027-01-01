@@ -6,6 +6,8 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from datetime import datetime, timezone
 import errno
+import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -13,6 +15,19 @@ import sys
 
 from . import __version__
 from .policy import IDS, RULES, Rule, Refusal, operations, verify_policy
+
+REPORT_SCHEMA = "semcod.fixaccess.report/v1"
+REPORT_STATUSES = frozenset({
+    "ok", "planned", "needs_root", "repaired",
+    "partial", "blocked", "failed", "skipped", "deferred",
+})
+
+
+def report_digest(report: dict) -> str:
+    """Return canonical SHA-256 hex digest of a report without report_sha256."""
+    body = {k: v for k, v in report.items() if k != "report_sha256"}
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _open(name, parent=None):
@@ -186,6 +201,7 @@ def _one(rule, apply):
     if session:
         rule = replace(rule, path=f"/run/user/{uid}")
     row = dict(id=rule.id, path=rule.path, reason="", before=None, after=None, plan=[], completed=[],
+               readback_ok=None,
                expected={"uid": uid, "mode": "0700"} if session else {"uid": 0, "gid": 0, "mode": "1777"})
     if session and (uid == 0 or os.environ.get("XDG_RUNTIME_DIR") != rule.path):
         return dict(row, status="skipped", reason="no_local_session")
@@ -203,8 +219,14 @@ def _one(rule, apply):
                 _repair(rule, parent, fd, row)
             except (OSError, Refusal, ValueError):
                 if row["completed"]:
-                    row["after"] = _stat(fd)
+                    try:
+                        row["after"] = _stat(fd)
+                        row["readback_ok"] = True
+                    except OSError:
+                        row["after"] = None
+                        row["readback_ok"] = False
                 raise
+            row["readback_ok"] = True
             return dict(row, status="repaired", reason="verified")
     except Refusal as error:
         reason = str(error)
@@ -240,6 +262,8 @@ def run(*, apply: bool = False, only=None) -> dict:
     counts = dict(Counter(row["status"] for row in rows))
     code = max(({"failed": 5, "partial": 5, "blocked": 4, "needs_root": 3,
                  "planned": 1}.get(row["status"], 0) for row in rows), default=0)
-    return dict(schema="semcod.fixaccess.report/v1", version=__version__,
-                utc=datetime.now(timezone.utc).isoformat(), mode="auto" if apply else "dry-run",
-                results=rows, counts=counts, exit_code=code)
+    report = dict(schema=REPORT_SCHEMA, version=__version__,
+                  utc=datetime.now(timezone.utc).isoformat(), mode="auto" if apply else "dry-run",
+                  results=rows, counts=counts, exit_code=code)
+    report["report_sha256"] = report_digest(report)
+    return report
