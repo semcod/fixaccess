@@ -5,7 +5,10 @@ import sys
 
 from . import IDS, __version__, run
 from .explain import MAX_LOG_BYTES, explain_log, read_log_file, render_explain
+from .limits import audit_limits
 from .recurrence import analyze_recurrence, read_input_file, render_recurrence
+from .watch import watch_once
+from .xdg_audit import audit_xdg_paths
 
 
 def explain(reason):
@@ -61,7 +64,7 @@ def render(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="fixaccess", allow_abbrev=False,
         description="Lokalne reguły dostępu Linux. Domyślnie sam odczyt.")
-    parser.add_argument("action", choices=("check", "auto", "explain", "recurrence"), default="check", nargs="?")
+    parser.add_argument("action", choices=("check", "auto", "explain", "recurrence", "xdg", "limits", "watch"), default="check", nargs="?")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--only", action="append", choices=IDS, help="Ogranicz do reguły. Można powtarzać.")
     parser.add_argument("--dry-run", action="store_true", help="Pokaż plan bez zmian.")
@@ -69,8 +72,47 @@ def main(argv=None):
     parser.add_argument("--before", help="Poprzedni raport JSON FixAccess dla polecenia recurrence.")
     parser.add_argument("--after", help="Aktualny raport JSON FixAccess dla polecenia recurrence.")
     parser.add_argument("--compose", help="Plik Compose YAML dostarczony przez użytkownika (bez gniazda Dockera).")
+    parser.add_argument("--enable-watch", action="store_true", help="Jawnie włącz pojedynczy przebieg watch (domyślnie wyłączony).")
+    parser.add_argument("--state-file", help="Plik stanu deduplikacji dla polecenia watch (0600).")
     parser.add_argument("--json", action="store_true", help="Raport JSON na stdout.")
     options = parser.parse_args(argv)
+    if options.action == "xdg":
+        if options.only or options.dry_run or options.file or options.before or options.after or options.compose or options.enable_watch or options.state_file:
+            parser.error("xdg akceptuje wyłącznie --json (zawsze tylko odczyt metadanych)")
+        report = audit_xdg_paths()
+        if options.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            for row in report["results"]:
+                flags = ",".join(row["flags"]) or "-"
+                print(f"{row['status']:>12}  {row['label']:<18}  {row['path']}  {flags}")
+        return 1 if report["attention_count"] else 0
+    if options.action == "limits":
+        if options.only or options.dry_run or options.file or options.before or options.after or options.compose or options.enable_watch or options.state_file:
+            parser.error("limits akceptuje wyłącznie --json (zawsze tylko odczyt)")
+        report = audit_limits()
+        if options.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            for row in report["results"]:
+                codes = ",".join(row["codes"]) or "-"
+                print(f"{row['status']:>11}  {row['path']:<10}  {codes}  chmod_recommended=false")
+        return 1 if any(r["status"] == "attention" for r in report["results"]) else 0
+    if options.action == "watch":
+        if options.file or options.before or options.after or options.compose:
+            parser.error("watch akceptuje wyłącznie --enable-watch, --state-file, --only, --dry-run i --json")
+        if not options.enable_watch:
+            report = watch_once({"results": []}, enabled=False)
+        else:
+            probe = run(apply=False, only=options.only)
+            report = watch_once(probe, enabled=True, state_path=options.state_file)
+        if options.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            print(f"FixAccess watch · status={report['status']} deduplicated={report['deduplicated']} auto_repair=false")
+        return 1 if report["status"] == "drift_detected" else 0
+    if options.enable_watch or options.state_file is not None:
+        parser.error("--enable-watch/--state-file dotyczą wyłącznie polecenia watch")
     if options.action == "recurrence":
         if options.only or options.dry_run or options.file is not None:
             parser.error("recurrence akceptuje wyłącznie --before, --after, --compose i --json")
