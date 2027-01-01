@@ -9,7 +9,7 @@ PYTHONPATH=src python3 -B examples/replay.py
 PYTHONPATH=src python3 -B -m unittest discover -s tests -v
 ```
 
-Oczekiwane decyzje to zmiana właściciela, zmiana właściciela i trybu, zmiana trybu oraz brak operacji. Ostatni wiersz odtworzenia zawiera `FIXACCESS_REPLAY_OK`. Przypadek odwzorowuje UID z usterki, GID i warianty trybu są syntetyczne.
+Oczekiwane decyzje to zmiana właściciela, zmiana właściciela i trybu, zmiana trybu oraz brak operacji. Przedostatni wiersz to podsumowanie JSON (`schema: semcod.fixaccess.replay/v1`, `version`, `report_sha256`, `synthetic: true`, `host_repair_attested: false`), a ostatni wiersz odtworzenia zawiera `FIXACCESS_REPLAY_OK`. Przypadek odwzorowuje UID z usterki, GID i warianty trybu są syntetyczne — zweryfikowany receipt nigdy nie poświadcza naprawy hosta.
 
 ## 2. Opcjonalne potwierdzenie przez narzędzie CoTutorial
 

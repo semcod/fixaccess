@@ -15,7 +15,7 @@
       "description": "Analiza lokalnego pliku fixtures bez dostępu do katalogów sesji.",
       "probe": {
         "type": "shell",
-        "command": "PYTHONPATH=src python3 -B examples/replay.py",
+        "command": "python3 -B examples/replay.py",
         "expect": {"exit": 0, "stdout_contains": "FIXACCESS_REPLAY_OK"}
       },
       "actions": [],
