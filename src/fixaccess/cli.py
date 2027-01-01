@@ -4,6 +4,7 @@ import json
 import sys
 
 from . import IDS, __version__, run
+from .explain import MAX_LOG_BYTES, explain_log, read_log_file, render_explain
 
 
 def explain(reason):
@@ -59,12 +60,31 @@ def render(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="fixaccess", allow_abbrev=False,
         description="Lokalne reguły dostępu Linux. Domyślnie sam odczyt.")
-    parser.add_argument("action", choices=("check", "auto"), default="check", nargs="?")
+    parser.add_argument("action", choices=("check", "auto", "explain"), default="check", nargs="?")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--only", action="append", choices=IDS, help="Ogranicz do reguły. Można powtarzać.")
     parser.add_argument("--dry-run", action="store_true", help="Pokaż plan bez zmian.")
+    parser.add_argument("--file", help="Plik z wycinkiem logu dla polecenia explain (albo '-' dla stdin).")
     parser.add_argument("--json", action="store_true", help="Raport JSON na stdout.")
     options = parser.parse_args(argv)
+    if options.action == "explain":
+        if options.only or options.dry_run:
+            parser.error("explain nie akceptuje --only ani --dry-run (zawsze tylko odczyt)")
+        try:
+            if options.file and options.file != "-":
+                raw = read_log_file(options.file)
+            else:
+                raw = sys.stdin.buffer.read(MAX_LOG_BYTES + 1)
+            report = explain_log(raw)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if options.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            print(render_explain(report))
+        return report["exit_code"]
+    if options.file is not None:
+        parser.error("--file dotyczy wyłącznie polecenia explain")
     try:
         report = run(apply=options.action == "auto" and not options.dry_run, only=options.only)
     except (RuntimeError, ValueError) as error:

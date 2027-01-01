@@ -3,11 +3,12 @@ from importlib.metadata import distribution
 import json
 from unittest.mock import patch
 
+import fixaccess
 from fixos.plugins.registry import PluginRegistry
 from fixos.plugins.base import Severity
 
 dist = distribution("semcod-fixaccess")
-assert dist.version == "0.1.0"
+assert dist.version == fixaccess.__version__
 registry = PluginRegistry()
 registry._register_external()
 plugin = registry.get_plugin("fixaccess")
