@@ -1,0 +1,11 @@
+{
+  "source": "synthetic",
+  "description": "Reproduction of the user-reported XWayland ownership mismatch. GID and mode are test variants.",
+  "id": "x11",
+  "cases": [
+    {"uid": 1000, "gid": 1000, "mode": "1777", "expected": ["chown"]},
+    {"uid": 1000, "gid": 1000, "mode": "0755", "expected": ["chown", "chmod"]},
+    {"uid": 0, "gid": 0, "mode": "0777", "expected": ["chmod"]},
+    {"uid": 0, "gid": 0, "mode": "1777", "expected": []}
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "cotutorial.tutorial/v1",
+  "id": "semcod-fixaccess-offline",
+  "generator": "semcod-fixaccess",
+  "title": "FixAccess · odtworzenie przypadku X11",
+  "summary": "Syntetyczne przypadki. Bez uprawnień administratora, zmian na hoście i wysyłania danych.",
+  "steps": [
+    {
+      "id": "incident",
+      "title": "Porównaj decyzje dla czterech wariantów X11",
+      "actor": "machine",
+      "kind": "read",
+      "depends_on": [],
+      "requires_grant": false,
+      "description": "Analiza lokalnego pliku fixtures bez dostępu do katalogów sesji.",
+      "probe": {
+        "type": "shell",
+        "command": "PYTHONPATH=src python3 -B examples/replay.py",
+        "expect": {"exit": 0, "stdout_contains": "FIXACCESS_REPLAY_OK"}
+      },
+      "actions": [],
+      "bang_links": [],
+      "bang_commands": [],
+      "status": "pending"
+    }
+  ]
+}

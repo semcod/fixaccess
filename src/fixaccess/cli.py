@@ -1,0 +1,87 @@
+"""Small command-line adapter shared by FixOS, the wheel and the offline launcher."""
+import argparse
+import json
+import sys
+
+from . import IDS, __version__, run
+
+
+def explain(reason):
+    return {
+        "no_local_session": "Uruchom jako użytkownik z aktywnym XDG_RUNTIME_DIR, bez sudo.",
+        "metadata_match": "Właściciel i tryb zgodne z profilem.",
+        "verified": "Potwierdzono ponownym odczytem metadanych.",
+        "dry_run": "Podgląd, nic nie zmieniono.",
+        "optional_absent": "Brak opcjonalnego katalogu, pomijam.",
+        "admin_required": "Zapis wymaga administratora. Użyj zweryfikowanej instalacji systemowej.",
+        "unsafe_parent": "Niestandardowe uprawnienia katalogu nadrzędnego.",
+        "after_tmp_repair": "W trybie auto ocena i ewentualna naprawa nastąpi po naprawie /tmp.",
+        "unsafe_tmp": "Najpierw sprawdź właściciela i tryb /tmp.",
+        "separate_mount": "Sprawdź montowanie, w tym bind mount kontenera.",
+        "inspect_mount": "Tylko odczyt. Sprawdź sposób montowania /dev/shm.",
+        "custom_acl": "Wykryto ACL. Wymagana weryfikacja administratora.",
+        "local_policy_conflict": "Konflikt z lokalnymi regułami tmpfiles.d.",
+        "no_unique_policy": "Brak jednoznacznego wpisu tmpfiles.d.",
+        "active_private_socket": "Poszerzenie dostępu przy istniejących gniazdach wymaga przeglądu.",
+        "unexpected_content": "Katalog zawiera inne wpisy lub ponad 128 gniazd.",
+        "stale_target": "W trakcie kontroli zmienił się katalog. Ponów diagnostykę.",
+        "non_host": "Wykryto środowisko kontenerowe lub WSLg.",
+        "temp_mode": "Ten tryb katalogu tymczasowego wymaga przeglądu.",
+        "temp_owner": "Niestandardowy właściciel katalogu tymczasowego.",
+        "ENOTDIR": "Oczekiwano rzeczywistego katalogu. Sprawdź dowiązania.",
+        "EACCES": "Brak dostępu do metadanych.",
+        "ENOENT": "Brak oczekiwanego katalogu.",
+    }.get(reason, reason)
+
+
+def _format(data):
+    if data is None:
+        return "?"
+    return f"{data['uid']}:{data.get('gid', '*')} {data['mode']}"
+
+
+def render(report):
+    print("FixAccess", report["version"], "·", report["mode"])
+    for row in report["results"]:
+        detail = _format(row["before"]) if row["before"] else ""
+        if row["after"] is not None:
+            detail += " → " + _format(row["after"])
+        elif row["plan"]:
+            detail += "  cel " + _format(row["expected"])
+        if row["status"] == "partial":
+            detail += "  UWAGA: częściowa zmiana"
+        print(f"{row['status']:>11}  {row['path']}  {detail}  {explain(row['reason'])}")
+    print(" · ".join(f"{key}={value}" for key, value in report["counts"].items()))
+    if any(r["id"] == "x11" and r["status"] == "repaired" for r in report["results"]):
+        print("Sprawdź ekran logowania. Nie restartowano GDM ani sesji.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="fixaccess", allow_abbrev=False,
+        description="Lokalne reguły dostępu Linux. Domyślnie sam odczyt.")
+    parser.add_argument("action", choices=("check", "auto"), default="check", nargs="?")
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--only", action="append", choices=IDS, help="Ogranicz do reguły. Można powtarzać.")
+    parser.add_argument("--dry-run", action="store_true", help="Pokaż plan bez zmian.")
+    parser.add_argument("--json", action="store_true", help="Raport JSON na stdout.")
+    options = parser.parse_args(argv)
+    try:
+        report = run(apply=options.action == "auto" and not options.dry_run, only=options.only)
+    except (RuntimeError, ValueError) as error:
+        parser.error(str(error))
+    if options.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        render(report)
+    return report["exit_code"]
+
+
+def portable():
+    args = sys.argv[1:]
+    global_dry = args[:1] == ["--dry-run"]
+    if global_dry:
+        args = args[1:]
+    if args[:2] != ["fix", "auto"]:
+        print("Semcod FixAccess · tylko: fixos fix auto [--dry-run] [--json] [--only ID]", file=sys.stderr)
+        return 0 if args == ["--help"] else 2
+    return main(["auto", *(["--dry-run"] if global_dry else []), *args[2:]])

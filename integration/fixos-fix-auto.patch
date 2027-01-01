@@ -1,0 +1,166 @@
+diff --git a/fixos/cli/fix_auto_cmd.py b/fixos/cli/fix_auto_cmd.py
+new file mode 100644
+index 0000000..428c6c1
+--- /dev/null
++++ b/fixos/cli/fix_auto_cmd.py
+@@ -0,0 +1,40 @@
++"""Local access repair, separate from the agent and storage cleanup."""
++
++import click
++
++
++@click.command("fix auto")
++@click.option("--dry-run", is_flag=True, help="Pokaż plan bez zmian.")
++@click.option("--json", "as_json", is_flag=True, help="Zwróć raport JSON.")
++@click.option(
++    "--only",
++    multiple=True,
++    metavar="ID",
++    help="Wybierz regułę po ID. Opcję można powtarzać.",
++)
++@click.pass_context
++def fix_auto(
++    ctx: click.Context, dry_run: bool, as_json: bool, only: tuple[str, ...]
++) -> None:
++    """Napraw lokalne uprawnienia według reguł semcod-fixaccess, bez LLM."""
++    root = ctx.find_root()
++    if root.params.get("version"):
++        return
++    if any(not rule or rule.startswith("-") for rule in only):
++        raise click.BadParameter("oczekiwano ID reguły", param_hint="--only")
++
++    try:
++        from fixaccess.cli import main
++    except ImportError as exc:
++        raise click.ClickException(
++            "Wymagany działający pakiet semcod-fixaccess w środowisku FixOS."
++        ) from exc
++
++    args = ["auto"]
++    if dry_run or root.params.get("dry_run"):
++        args.append("--dry-run")
++    if as_json:
++        args.append("--json")
++    for rule in only:
++        args.extend(("--only", rule))
++    ctx.exit(main(args))
+diff --git a/fixos/cli/main.py b/fixos/cli/main.py
+index d47c40c..22e67f7 100644
+--- a/fixos/cli/main.py
++++ b/fixos/cli/main.py
+@@ -74,6 +74,7 @@ def cli(ctx, dry_run, interactive_mode, version) -> None:
+       fixos quick                 # wynik w kilka sekund, bez LLM
+       fixos token set AIzaSy...   # opcjonalnie: zapisz token Gemini
+       fixos fix                   # pogłębiona diagnostyka + naprawa
++      fixos fix auto --dry-run    # plan napraw uprawnień z semcod-fixaccess
+ 
+     \b
+     Polecenia w jezyku naturalnym:
+diff --git a/fixos/cli/shared.py b/fixos/cli/shared.py
+index 96865e1..58f57a2 100644
+--- a/fixos/cli/shared.py
++++ b/fixos/cli/shared.py
+@@ -148,6 +148,12 @@ class NaturalLanguageGroup(click.Group):
+         import difflib
+         import sys
+ 
++        # Exact two-token route before lazy loading the legacy agent commands.
++        if ctx.parent is None and args[:2] == ["fix", "auto"]:
++            from fixos.cli.fix_auto_cmd import fix_auto
++
++            return "fix auto", fix_auto, args[2:]
++
+         cmd_name = args[0] if args else None
+         cmd = self.get_command(ctx, cmd_name) if cmd_name else None
+ 
+diff --git a/tests/test_fix_access_auto.py b/tests/test_fix_access_auto.py
+new file mode 100644
+index 0000000..ef340f7
+--- /dev/null
++++ b/tests/test_fix_access_auto.py
+@@ -0,0 +1,85 @@
++"""Click routing tests. Never call a real repair, cleanup or LLM."""
++
++import sys
++import unittest
++from types import ModuleType
++from unittest.mock import Mock, patch
++
++import click
++from click.testing import CliRunner
++
++from fixos.cli.main import cli
++
++
++class TestFixAccessAuto(unittest.TestCase):
++    def setUp(self):
++        self.runner = CliRunner()
++        self.api = ModuleType("fixaccess.cli")
++        self.api.main = Mock(return_value=0)
++        self.modules = patch.dict(sys.modules, {"fixaccess.cli": self.api})
++        self.modules.start()
++        self.addCleanup(self.modules.stop)
++
++    def invoke(self, *args):
++        return self.runner.invoke(cli, list(args), prog_name="fixos")
++
++    def test_exact_route_forwards_result(self):
++        self.api.main.return_value = 4
++        result = self.invoke("fix", "auto")
++        self.assertEqual(result.exit_code, 4, result.output)
++        self.api.main.assert_called_once_with(["auto"])
++
++    def test_dry_run_and_multiple_rules(self):
++        result = self.invoke(
++            "fix", "auto", "--only", "x11", "--json", "--only", "ice", "--dry-run"
++        )
++        self.assertEqual(result.exit_code, 0, result.output)
++        self.api.main.assert_called_once_with(
++            ["auto", "--dry-run", "--json", "--only", "x11", "--only", "ice"]
++        )
++
++    def test_auto_skips_agent_and_cleanup_lazy_imports(self):
++        with patch.object(cli, "get_command", side_effect=AssertionError):
++            result = self.invoke("fix", "auto", "--dry-run")
++        self.assertEqual(result.exit_code, 0, result.output)
++        self.api.main.assert_called_once_with(["auto", "--dry-run"])
++
++    def test_global_dry_run_is_binding(self):
++        result = self.invoke("--dry-run", "fix", "auto")
++        self.assertEqual(result.exit_code, 0, result.output)
++        self.api.main.assert_called_once_with(["auto", "--dry-run"])
++
++    def test_invalid_args_do_not_dispatch(self):
++        cases = (["--yes"], ["--only", "--dry-run"], ["--disc"], ["extra"], ["--only"])
++        for extra in cases:
++            with self.subTest(extra=extra):
++                self.assertEqual(self.invoke("fix", "auto", *extra).exit_code, 2)
++        self.api.main.assert_not_called()
++
++    def test_missing_dependency_stops_without_loading_legacy_commands(self):
++        with patch.dict(sys.modules, {"fixaccess.cli": None}):
++            with patch.object(cli, "get_command", side_effect=AssertionError):
++                result = self.invoke("fix", "auto")
++        self.assertEqual(result.exit_code, 1, result.output)
++        self.assertIn("semcod-fixaccess", result.output)
++        self.api.main.assert_not_called()
++
++    def test_help_and_version_never_run_repairs(self):
++        result = self.invoke("fix", "auto", "--help")
++        self.assertEqual(result.exit_code, 0, result.output)
++        self.assertIn("fix auto", result.output)
++        self.assertIn("--dry-run", result.output)
++        self.assertEqual(self.invoke("--version", "fix", "auto").exit_code, 0)
++        self.api.main.assert_not_called()
++
++    def test_legacy_routes_are_unchanged(self):
++        sentinels = {
++            k: click.Command(k, callback=lambda name=k: click.echo(name))
++            for k in ("fix", "auto")
++        }
++        with patch.object(cli, "commands", sentinels):
++            for name in sentinels:
++                result = self.invoke(name)
++                self.assertEqual(result.exit_code, 0, result.output)
++                self.assertEqual(result.output.strip(), name)
++        self.api.main.assert_not_called()

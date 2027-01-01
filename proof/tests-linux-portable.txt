@@ -1,0 +1,19 @@
+test_auto_multiple_and_second_pass (__main__.LinuxCases.test_auto_multiple_and_second_pass) ... ok
+test_bind_mount (__main__.LinuxCases.test_bind_mount) ... ok
+test_dpkg (__main__.LinuxCases.test_dpkg) ... ok
+test_local_policy (__main__.LinuxCases.test_local_policy) ... ok
+test_mask (__main__.LinuxCases.test_mask) ... ok
+test_missing_optional (__main__.LinuxCases.test_missing_optional) ... ok
+test_non_directory (__main__.LinuxCases.test_non_directory) ... ok
+test_only (__main__.LinuxCases.test_only) ... ok
+test_shm (__main__.LinuxCases.test_shm) ... ok
+test_socket_inode_and_lock_preserved (__main__.LinuxCases.test_socket_inode_and_lock_preserved) ... ok
+test_sticky_and_real_socket (__main__.LinuxCases.test_sticky_and_real_socket) ... skipped 'AF_UNIX socket creation unavailable in this environment'
+test_symlink (__main__.LinuxCases.test_symlink) ... ok
+test_tmp_then_x11 (__main__.LinuxCases.test_tmp_then_x11) ... ok
+test_unexpected_content (__main__.LinuxCases.test_unexpected_content) ... ok
+
+----------------------------------------------------------------------
+Ran 14 tests in 1.362s
+
+OK (skipped=1)

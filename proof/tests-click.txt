@@ -1,0 +1,13 @@
+test_auto_skips_agent_and_cleanup_lazy_imports (test_fix_access_auto.TestFixAccessAuto.test_auto_skips_agent_and_cleanup_lazy_imports) ... ok
+test_dry_run_and_multiple_rules (test_fix_access_auto.TestFixAccessAuto.test_dry_run_and_multiple_rules) ... ok
+test_exact_route_forwards_result (test_fix_access_auto.TestFixAccessAuto.test_exact_route_forwards_result) ... ok
+test_global_dry_run_is_binding (test_fix_access_auto.TestFixAccessAuto.test_global_dry_run_is_binding) ... ok
+test_help_and_version_never_run_repairs (test_fix_access_auto.TestFixAccessAuto.test_help_and_version_never_run_repairs) ... ok
+test_invalid_args_do_not_dispatch (test_fix_access_auto.TestFixAccessAuto.test_invalid_args_do_not_dispatch) ... ok
+test_legacy_routes_are_unchanged (test_fix_access_auto.TestFixAccessAuto.test_legacy_routes_are_unchanged) ... ok
+test_missing_dependency_stops_without_loading_legacy_commands (test_fix_access_auto.TestFixAccessAuto.test_missing_dependency_stops_without_loading_legacy_commands) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.014s
+
+OK

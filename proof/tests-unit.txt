@@ -1,0 +1,34 @@
+test_changed_inode (test_policy.TestEngine.test_changed_inode) ... ok
+test_chown_only (test_policy.TestEngine.test_chown_only) ... ok
+test_cli_invalid (test_policy.TestEngine.test_cli_invalid) ... ok
+test_cli_json (test_policy.TestEngine.test_cli_json) ... ok
+test_closed_set_and_strict_bool (test_policy.TestEngine.test_closed_set_and_strict_bool) ... ok
+test_default_is_read_only (test_policy.TestEngine.test_default_is_read_only) ... ok
+test_disappearance_after_plan (test_policy.TestEngine.test_disappearance_after_plan) ... ok
+test_initial_failure (test_policy.TestEngine.test_initial_failure) ... ok
+test_no_escalation (test_policy.TestEngine.test_no_escalation) ... ok
+test_partial (test_policy.TestEngine.test_partial) ... ok
+test_policy_changed (test_policy.TestEngine.test_policy_changed) ... ok
+test_readback_required (test_policy.TestEngine.test_readback_required) ... ok
+test_session_narrows_mode (test_policy.TestEngine.test_session_narrows_mode) ... ok
+test_uid1000_then_idempotence (test_policy.TestEngine.test_uid1000_then_idempotence) ... ok
+test_acl (test_policy.TestPolicy.test_acl) ... ok
+test_default_systemd (test_policy.TestPolicy.test_default_systemd) ... ok
+test_existing_incident (test_policy.TestPolicy.test_existing_incident) ... ok
+test_no_arbitrary_session_target (test_policy.TestPolicy.test_no_arbitrary_session_target) ... ok
+test_no_policy_or_duplicate (test_policy.TestPolicy.test_no_policy_or_duplicate) ... ok
+test_no_special_bits (test_policy.TestPolicy.test_no_special_bits) ... ok
+test_overflow_uid (test_policy.TestPolicy.test_overflow_uid) ... ok
+test_owner_and_mode (test_policy.TestPolicy.test_owner_and_mode) ... ok
+test_policy_override (test_policy.TestPolicy.test_policy_override) ... ok
+test_reject_bind_even_same_device (test_policy.TestPolicy.test_reject_bind_even_same_device) ... ok
+test_ro (test_policy.TestPolicy.test_ro) ... ok
+test_session_no_owner_change (test_policy.TestPolicy.test_session_no_owner_change) ... ok
+test_shm_never_modified (test_policy.TestPolicy.test_shm_never_modified) ... ok
+test_temp_0777_or_shared_0755 (test_policy.TestPolicy.test_temp_0777_or_shared_0755) ... ok
+test_temp_fail_closed (test_policy.TestPolicy.test_temp_fail_closed) ... ok
+
+----------------------------------------------------------------------
+Ran 29 tests in 0.016s
+
+OK

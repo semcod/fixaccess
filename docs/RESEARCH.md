@@ -1,0 +1,28 @@
+# Typowe awarie dostępu i granice automatyzacji
+
+Stan analizy 1 stycznia 2027. Priorytety oparto na odtworzonym incydencie, dokumentacji systemu i powtarzających się typach zgłoszeń. Nie ma danych pozwalających wyliczyć częstość awarii. Opisy historycznych zgłoszeń traktujemy jako wskazówki do diagnostyki.
+
+| Objaw | Co sprawdzić | Decyzja dla 0.1.0 | Dowód i ograniczenie |
+|---|---|---|---|
+| Czarny ekran, GDM nie rejestruje sesji, Mutter odrzuca właściciela katalogu | UID katalogu X11, prawa zapisu i sticky bit | `x11` automatycznie po walidacji | [Mutter 49](https://github.com/GNOME/mutter/blob/49.0/src/wayland/meta-xwayland.c#L513-L591) akceptuje UID rodzica albo własny. Inny UID niż root nie dowodzi awarii każdej sesji. Na opisanej stacji poprawa właściciela i trybu oraz start GDM przywróciły logowanie. |
+| Niedostępne gniazda ICE, metod wejściowych i serwera fontów | Istnienie oraz UID/GID i tryb katalogu | `ice`, `xim`, `font` korzystają z tej samej reguły | [systemd 257.9, x11.conf](https://github.com/systemd/systemd/blob/v257.9/tmpfiles.d/x11.conf#L12-L15) przypisuje cztery katalogi do root. Brak katalogu na serwerze bez pulpitu nie jest sam w sobie awarią. |
+| Pętla logowania, APT nie tworzy pliku tymczasowego, aplikacje zgłaszają EACCES | `/tmp` i `/var/tmp`, system plików, wolne miejsce, i-węzły | `tmp` i `vartmp` tylko dla wybranych trybów przy UID i GID równych 0 | [systemd tmp.conf](https://github.com/systemd/systemd/blob/v257.9/tmpfiles.d/tmp.conf#L11-L12), przykłady [APT](https://askubuntu.com/q/1470864) i [pętli logowania](https://askubuntu.com/q/1460774). ENOSPC, EROFS i limity nie są naprawiane przez chmod. |
+| Aplikacja odrzuca katalog uruchomieniowy sesji | Bieżące konto, `XDG_RUNTIME_DIR`, tryb, tmpfs | `runtime` zawęża własne uprawnienia do `0700` przy zgodnej ścieżce. Nie tworzy katalogu | [XDG Base Directory](https://specifications.freedesktop.org/basedir/latest/), [pam_systemd](https://manpages.ubuntu.com/manpages/questing/man8/pam_systemd.8.html), [systemd user-runtime-dir](https://github.com/systemd/systemd/blob/v257.9/src/login/user-runtime-dir.c). Katalogiem zarządza sesja. GID nie musi odpowiadać numerowi UID. |
+| Aplikacja nie używa pamięci współdzielonej | Tryb i montowanie `/dev/shm`, rozmiar, dostępna pojemność | `shm` tylko porównuje metadane | [systemd mount-setup](https://github.com/systemd/systemd/blob/v257.9/src/shared/mount-setup.c). W kontenerze powodem może być limit pamięci lub izolacja. Nie wykonujemy remount. |
+| Właściciel zmienia się po restarcie usług | Lokalne `tmpfiles.d`, bind mount, skrypty uruchomieniowe | Rozpoznany konflikt blokuje zapis. Ustalenie procesu to osobne zadanie | [Zasady tmpfiles.d](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html), [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/). Montowanie z prawem zapisu umożliwia zmianę na hoście. Widok hosta nie wykrywa wszystkich montowań w innych przestrzeniach. |
+| Pętla logowania starszej sesji X11 po uruchamianiu GUI jako root | Właściciel katalogu domowego i metadane plików autoryzacji sesji | Poza automatem, bez czytania plików | [Przypadek Xauthority](https://askubuntu.com/q/300682), [przypadek ICEauthority](https://askubuntu.com/q/55568). Dotyczą konkretnych starszych środowisk. Zmiana właściciela plików autoryzacji może naruszyć izolację sesji. |
+| Kłopot z drukowaniem lub dostępem do USB | Konfiguracja CUPS, aktywna sesja, właściciel urządzenia, reguły udev | Poza automatem | [CUPS 2.4.12](https://github.com/OpenPrinting/cups/blob/v2.4.12/scheduler/conf.c), [FixUSB](https://github.com/semcod/fixusb). Usługa ma własną konfigurację, globalny tryb zapisu dla urządzeń i gniazd jest niewłaściwy. |
+| Aplikacja nie zapisuje w katalogu cache lub konfiguracji po użyciu sudo | Ustalony katalog użytkownika, właściciel, ewentualne ACL, oddzielne montowania | Do przyszłej diagnostyki, bez rekursji | [XDG](https://specifications.freedesktop.org/basedir/latest/) pozwala na ścieżki niestandardowe. Nie ma jednego prawidłowego trybu całego drzewa domowego. |
+
+## Dobór miejsca w Semcod
+
+| Projekt | Ustalenie | Zastosowanie |
+|---|---|---|
+| [FixOS 2.10.0](https://github.com/semcod/fixos/blob/30e4d0ea5975b2c0d04f92e932c7efa82e68a6b6/fixos/plugins/registry.py) | Obsługuje zewnętrzne punkty wejścia `fixos.diagnostics`. [Obecne polecenie fix](https://github.com/semcod/fixos/blob/30e4d0ea5975b2c0d04f92e932c7efa82e68a6b6/fixos/cli/fix_cmd.py) korzysta z osobnych trybów sesji. | Wtyczka obserwacyjna i mała łatka dla dokładnego `fix auto` |
+| [FixGPU](https://github.com/semcod/fixgpu/blob/da831b5e39e9728a9a6f6966a327edc2790d68e3/README.md) | Pomiary GPU tylko do odczytu | Pozostaje niezależny, może dostarczyć drugi raport |
+| [FixOp](https://github.com/semcod/fixop/blob/bf01e4e2c543a4596859b9e01ffae581159a8750/src/fixop/cli/fix_cmd.py) | Tryb automatyczny potrafi wykonać także polecenia oznaczone CONFIRM | Wyłącznie planowany adapter raportów, bez `fix_command` i bez zdalnego zapisu |
+| [FixOS Native](https://github.com/semcod/fixos-native) | Pomiar zasobów i skanowanie | Nie wymaga modyfikacji |
+
+## Mechanizmy Linuksa
+
+Dostęp do katalogu odbywa się przez deskryptory, a [fchown](https://man7.org/linux/man-pages/man2/fchown.2.html) i [fchmod](https://man7.org/linux/man-pages/man2/fchmod.2.html) dotyczą otwartego obiektu. Porównanie [mnt_id](https://man7.org/linux/man-pages/man5/proc_pid_fdinfo.5.html) uzupełnia kontrolę urządzenia i i-węzła. [POSIX ACL](https://man7.org/linux/man-pages/man5/acl.5.html) mogą zmieniać efektywne prawa przy zmianie bitów trybu. Ich obecność zatrzymuje naprawę.

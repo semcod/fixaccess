@@ -1,0 +1,5 @@
+{"input": {"uid": 1000, "gid": 1000, "mode": "1777", "expected": ["chown"]}, "plan": ["chown"]}
+{"input": {"uid": 1000, "gid": 1000, "mode": "0755", "expected": ["chown", "chmod"]}, "plan": ["chown", "chmod"]}
+{"input": {"uid": 0, "gid": 0, "mode": "0777", "expected": ["chmod"]}, "plan": ["chmod"]}
+{"input": {"uid": 0, "gid": 0, "mode": "1777", "expected": []}, "plan": []}
+FIXACCESS_REPLAY_OK
