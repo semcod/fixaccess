@@ -5,6 +5,7 @@ import sys
 
 from . import IDS, __version__, run
 from .explain import MAX_LOG_BYTES, explain_log, read_log_file, render_explain
+from .recurrence import analyze_recurrence, read_input_file, render_recurrence
 
 
 def explain(reason):
@@ -60,13 +61,33 @@ def render(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="fixaccess", allow_abbrev=False,
         description="Lokalne reguły dostępu Linux. Domyślnie sam odczyt.")
-    parser.add_argument("action", choices=("check", "auto", "explain"), default="check", nargs="?")
+    parser.add_argument("action", choices=("check", "auto", "explain", "recurrence"), default="check", nargs="?")
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--only", action="append", choices=IDS, help="Ogranicz do reguły. Można powtarzać.")
     parser.add_argument("--dry-run", action="store_true", help="Pokaż plan bez zmian.")
     parser.add_argument("--file", help="Plik z wycinkiem logu dla polecenia explain (albo '-' dla stdin).")
+    parser.add_argument("--before", help="Poprzedni raport JSON FixAccess dla polecenia recurrence.")
+    parser.add_argument("--after", help="Aktualny raport JSON FixAccess dla polecenia recurrence.")
+    parser.add_argument("--compose", help="Plik Compose YAML dostarczony przez użytkownika (bez gniazda Dockera).")
     parser.add_argument("--json", action="store_true", help="Raport JSON na stdout.")
     options = parser.parse_args(argv)
+    if options.action == "recurrence":
+        if options.only or options.dry_run or options.file is not None:
+            parser.error("recurrence akceptuje wyłącznie --before, --after, --compose i --json")
+        try:
+            before = json.loads(read_input_file(options.before).decode("utf-8")) if options.before else None
+            after = json.loads(read_input_file(options.after).decode("utf-8")) if options.after else None
+            compose_raw = read_input_file(options.compose) if options.compose else None
+            report = analyze_recurrence(before=before, after=after, compose_raw=compose_raw)
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            parser.error(str(error))
+        if options.json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            print(render_recurrence(report))
+        return report["exit_code"]
+    if options.before is not None or options.after is not None or options.compose is not None:
+        parser.error("--before/--after/--compose dotyczą wyłącznie polecenia recurrence")
     if options.action == "explain":
         if options.only or options.dry_run:
             parser.error("explain nie akceptuje --only ani --dry-run (zawsze tylko odczyt)")
