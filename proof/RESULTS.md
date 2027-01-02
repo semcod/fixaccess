@@ -34,3 +34,18 @@ FIXACCESS_TEST_NATIVE=1 ./tests/linux-integration.sh
 ```
 
 Pliki tekstowe w tym katalogu zawierają wyniki poszczególnych przebiegów. Nie należy dodawać liczby powtórzeń tych samych przypadków do liczby unikalnych scenariuszy.
+
+## Weryfikacja FA-09 (PLF-44593) — 2027-01-02
+
+Zakres zmian ograniczono do `tests/test_policy.py`, `tests/linux_cases.py`, `tests/linux-integration.sh` i niniejszego raportu (bez zmian w `src/fixaccess/*` ani na systemie hosta).
+
+| Sprawdzenie | Wynik | Szczegóły |
+|---|---|---|
+| `PYTHONPATH=src python3 -B -m unittest discover -s tests -v` | **66/66 OK** (1.106 s) | 58 dotychczasowych testów + 8 nowych metod `TestFA09Matrix`: układy Ubuntu/Fedora (`tmpfs`, `ext4`, `btrfs`, `q`/`Q!`, `security.selinux`), nieobsługiwane FS (`overlay`, `nfs`, `nfs4`, `9p`, `fuse.lxcfs`, `vfat`), montowania `ro`/`ST_RDONLY`, bind-mounty kontenerowe i `separate_mount`, znaczniki WSLg/kontenerów (`/.dockerenv`, `/run/.containerenv`, `/run/systemd/container`, `/mnt/wslg`), POSIX ACL na celu i `/tmp`, stabilne kody odmów parsera/polityki (`local_policy_conflict`, `no_unique_policy`, `config_ambiguous`, `config_untrusted`, `config_too_large`, `config_unreadable`, `dpkg_override`, `mount_override`) oraz tryb bez uprawnień (`needs_root`/`admin_required`, `runtime`). Wszystkie przypadki odmowy potwierdzają `completed == []`, `after is None` i zero zapisów. |
+| `bash -n tests/linux-integration.sh` | **OK** | Dodano prywatne montowanie `tmpfs` na `/mnt` dla testów znacznika `/mnt/wslg`. |
+| `python3 -m py_compile tests/test_policy.py tests/linux_cases.py` | **OK** | Poprawna składnia obu zmodyfikowanych plików testowych. |
+| `./tests/linux-integration.sh` | **OGRANICZENIE HOSTA (exit 1)** | Na tym hoście Ubuntu 25.10 nieuprzywilejowane przestrzenie użytkowników są zablokowane: `unshare: write failed /proc/self/uid_map: Operation not permitted`. |
+
+### Ograniczenia zakresu
+- Nowe przypadki w `tests/linux_cases.py` (`test_wslg_marker_blocks_without_writes`, `test_container_markers_block_without_writes`, `test_fstab_mount_override_blocks_without_writes`, `test_unsupported_local_parser_directives_block_without_writes`, `test_fedora_btrfs_subvolume_tmpfiles_syntax`, `test_container_style_bind_mount_on_vartmp_blocks_without_writes`) wymagają środowiska z włączonym unprivileged user namespace; nie zostały wykonane na tym hoście.
+- Testy jednostkowe i syntetyczne macierzy nie poświadczają naprawy fizycznego hosta z GDM, `ext4` lub `btrfs` ani ciągłości aktywnego gniazda `AF_UNIX` (zakres FA-08 / `PLF-44592`).

@@ -10,7 +10,7 @@ import unittest
 
 
 def check_private_mounts():
-    paths = {"/tmp", "/var", "/etc", "/usr/lib/tmpfiles.d", "/run", "/dev/shm"}
+    paths = {"/tmp", "/var", "/etc", "/usr/lib/tmpfiles.d", "/run", "/dev/shm", "/mnt"}
     if os.getuid() != 0 or os.readlink("/proc/self/ns/mnt") == os.environ.get("FIXACCESS_TEST_OUTER_MNT", ""):
         raise SystemExit("Private namespace required")
     if not os.environ.get("FIXACCESS_TEST_OUTER_USER") or os.readlink("/proc/self/ns/user") == os.environ["FIXACCESS_TEST_OUTER_USER"]:
@@ -198,6 +198,91 @@ class LinuxCases(unittest.TestCase):
         result = self.invoke("--only", "x11")
         self.assertEqual(result["counts"], {"skipped": 1})
         self.assertFalse(X.exists())
+
+    def test_wslg_marker_blocks_without_writes(self):
+        X.chmod(0o755)
+        before_ctime = X.stat().st_ctime_ns
+        wslg = Path("/mnt/wslg")
+        wslg.mkdir()
+        self.addCleanup(wslg.rmdir)
+        row = self.invoke("--only", "x11", code=4)["results"][0]
+        self.assertEqual((row["status"], row["reason"]), ("blocked", "non_host"))
+        self.assertEqual(row["completed"], [])
+        self.assertIsNone(row["after"])
+        self.assertEqual(mode(X), 0o755)
+        self.assertEqual(X.stat().st_ctime_ns, before_ctime)
+
+    def test_container_markers_block_without_writes(self):
+        for marker in (Path("/run/.containerenv"), Path("/run/systemd/container")):
+            X.chmod(0o755)
+            before_ctime = X.stat().st_ctime_ns
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("", encoding="utf-8")
+            try:
+                row = self.invoke("--only", "x11", code=4)["results"][0]
+                self.assertEqual((row["status"], row["reason"]), ("blocked", "non_host"), str(marker))
+                self.assertEqual(row["completed"], [])
+                self.assertIsNone(row["after"])
+                self.assertEqual(mode(X), 0o755)
+                self.assertEqual(X.stat().st_ctime_ns, before_ctime)
+            finally:
+                marker.unlink(missing_ok=True)
+
+    def test_fstab_mount_override_blocks_without_writes(self):
+        fstab = Path("/etc/fstab")
+        self.addCleanup(lambda: fstab.unlink(missing_ok=True))
+        for opt in ("bind", "mode=1777"):
+            X.chmod(0o755)
+            before_ctime = X.stat().st_ctime_ns
+            fstab.write_text(f"tmpfs {X} tmpfs {opt} 0 0\n", encoding="utf-8")
+            row = self.invoke("--only", "x11", code=4)["results"][0]
+            self.assertEqual((row["status"], row["reason"]), ("blocked", "mount_override"), opt)
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(mode(X), 0o755)
+            self.assertEqual(X.stat().st_ctime_ns, before_ctime)
+
+    def test_unsupported_local_parser_directives_block_without_writes(self):
+        override = Path("/etc/tmpfiles.d/zz-override.conf")
+        self.addCleanup(lambda: override.unlink(missing_ok=True))
+        cases = (
+            ("a+ %T/.X11-unix - - - - u:1000:rwx\n", "local_policy_conflict"),
+            ("Z /tmp - - - -\n", "local_policy_conflict"),
+            (r"d /tmp/\.X11-unix 1777 root root -" + "\n", "config_ambiguous"),
+            ("d\n", "config_ambiguous"),
+        )
+        for content, expected_reason in cases:
+            X.chmod(0o755)
+            before_ctime = X.stat().st_ctime_ns
+            override.write_text(content, encoding="utf-8")
+            row = self.invoke("--only", "x11", code=4)["results"][0]
+            self.assertEqual((row["status"], row["reason"]), ("blocked", expected_reason), content)
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(mode(X), 0o755)
+            self.assertEqual(X.stat().st_ctime_ns, before_ctime)
+
+    def test_fedora_btrfs_subvolume_tmpfiles_syntax(self):
+        original = VENDOR.read_text(encoding="utf-8")
+        self.addCleanup(VENDOR.write_text, original, encoding="utf-8")
+        VENDOR.write_text("Q! /tmp/.X11-unix 1777 root root 10d\n", encoding="utf-8")
+        X.chmod(0o755)
+        result = self.invoke("--only", "x11", code=0)
+        self.assertEqual(result["counts"], {"repaired": 1})
+        self.assertEqual(mode(X), 0o1777)
+
+    def test_container_style_bind_mount_on_vartmp_blocks_without_writes(self):
+        vartmp = Path("/var/tmp")
+        ICE.chmod(0o755)
+        subprocess.run(["mount", "--bind", str(ICE), str(vartmp)], check=True)
+        self.addCleanup(subprocess.run, ["umount", str(vartmp)], check=True)
+        before_ctime = vartmp.stat().st_ctime_ns
+        row = self.invoke("--only", "vartmp", code=4)["results"][0]
+        self.assertEqual((row["status"], row["reason"]), ("blocked", "separate_mount"))
+        self.assertEqual(row["completed"], [])
+        self.assertIsNone(row["after"])
+        self.assertEqual(mode(vartmp), 0o755)
+        self.assertEqual(vartmp.stat().st_ctime_ns, before_ctime)
 
 
 if __name__ == "__main__":

@@ -311,5 +311,410 @@ class TestEngine(unittest.TestCase):
                 self.assertEqual(v_payload["errors"], [])
 
 
+class TestFA09Matrix(unittest.TestCase):
+    """FA-09 (PLF-44593): Ubuntu/Fedora filesystem, ACL, WSLg, bind-mount, policy, and unprivileged matrix."""
+
+    def _run_matrix_case(
+        self,
+        *,
+        only="x11",
+        state=None,
+        euid=0,
+        mount_ids=None,
+        mount_info=None,
+        statvfs_flag=0,
+        xattrs=None,
+        lexists=None,
+        verify_policy_fn=None,
+        parent_stat=None,
+        extra_env=None,
+    ):
+        cur_state = dict(state or dict(uid=1000, gid=1000, mode="0755", inode=10, device=20, ctime_ns=1))
+        writes = []
+        id_iter = iter(mount_ids) if mount_ids is not None else None
+
+        @contextmanager
+        def fake_target(rule):
+            yield 51, 52
+
+        def fake_chown(fd, uid, gid):
+            writes.append(("chown", fd, uid, gid))
+            cur_state.update(uid=uid, gid=gid, ctime_ns=cur_state["ctime_ns"] + 1)
+
+        def fake_chmod(fd, mode):
+            writes.append(("chmod", fd, mode))
+            cur_state.update(mode=f"{mode:04o}", ctime_ns=cur_state["ctime_ns"] + 1)
+
+        def fake_mount_id(fd):
+            if id_iter is not None:
+                return next(id_iter)
+            return 100
+
+        def fake_lexists(path):
+            if lexists is None:
+                return False
+            return lexists(path) if callable(lexists) else path in lexists
+
+        patches = [
+            patch.object(e, "_target", fake_target),
+            patch.object(e, "_stat", lambda fd: dict(cur_state)),
+            patch.object(e, "_mount_id", fake_mount_id),
+            patch.object(e, "_socket_contents", lambda *a: None),
+            patch("os.path.lexists", side_effect=fake_lexists),
+            patch("os.geteuid", return_value=euid),
+            patch("os.getuid", return_value=euid),
+            patch("os.fchown", side_effect=fake_chown),
+            patch("os.fchmod", side_effect=fake_chmod),
+            patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=statvfs_flag)),
+        ]
+        if mount_info is not None:
+            patches.append(patch.object(e, "_mount", return_value=mount_info))
+        else:
+            patches.append(patch.object(e, "_check_mount", return_value=False))
+        if xattrs is not None:
+            patches.append(patch("os.listxattr", return_value=list(xattrs)))
+        else:
+            patches.append(patch.object(e, "_acl", lambda fd: None))
+        if verify_policy_fn is not None:
+            patches.append(patch.object(e, "verify_policy", side_effect=verify_policy_fn))
+        else:
+            patches.append(patch.object(e, "verify_policy", lambda path: None))
+        if parent_stat is not None:
+            patches.append(patch("os.fstat", return_value=parent_stat))
+        if extra_env is not None:
+            patches.append(patch.dict(os.environ, extra_env, clear=False))
+
+        with contextmanager(lambda: (yield))():
+            stack_items = [cm.__enter__() for cm in patches]
+            try:
+                report = run(apply=True, only=only)
+            finally:
+                for cm in reversed(patches):
+                    cm.__exit__(None, None, None)
+        self.assertEqual(stack_items.__len__(), len(patches))
+        return report, writes
+
+    def test_supported_ubuntu_and_fedora_filesystems(self):
+        # Ubuntu: /tmp and /tmp/.X11-unix on root ext4/btrfs, /var/tmp on / or /var
+        for fs in ("ext4", "btrfs"):
+            with patch.object(e, "_mount_id", return_value=10), \
+                    patch.object(e, "_mount", return_value=("/", "/", fs, ["rw"])), \
+                    patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)):
+                self.assertFalse(e._check_mount(T, 1, 2))
+                self.assertFalse(e._check_mount(X, 1, 2))
+                self.assertFalse(e._check_mount(p.RULES[1], 1, 2))
+            self.assertEqual(p.operations(T, 0, 0, 0o755, False), ["chmod"])
+            self.assertEqual(p.operations(X, 1000, 1000, 0o755, False), ["chown", "chmod"])
+            with patch.object(e, "_mount_id", return_value=10), \
+                    patch.object(e, "_mount", return_value=("/", "/var", fs, ["rw"])), \
+                    patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)):
+                self.assertFalse(e._check_mount(p.RULES[1], 1, 2))
+
+        # Fedora: /tmp on dedicated tmpfs, /tmp/.X11-unix on /tmp tmpfs, Btrfs q/Q subvolume syntax
+        with patch.object(e, "_mount_id", side_effect=[10, 11]), \
+                patch.object(e, "_mount", return_value=("/", "/tmp", "tmpfs", ["rw"])), \
+                patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)):
+            self.assertTrue(e._check_mount(T, 1, 2))
+        self.assertEqual(p.operations(T, 0, 0, 0o777, True), ["chmod"])
+        with self.assertRaisesRegex(p.Refusal, "temp_mode"):
+            p.operations(T, 0, 0, 0o755, True)
+
+        with patch.object(e, "_mount_id", return_value=11), \
+                patch.object(e, "_mount", return_value=("/", "/tmp", "tmpfs", ["rw"])), \
+                patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)):
+            self.assertFalse(e._check_mount(X, 1, 2))
+
+        p._verify_entries("/var/tmp", [("Q!", "/var/tmp", ["1777", "root", "root"])])
+        p._verify_entries("/tmp", [("q", "/tmp", ["1777", "root", "root"])])
+
+        # Session /run/user/<uid>: tmpfs allowed, ext4/btrfs refused with session_mount when shared mount
+        with patch.object(e, "_mount_id", return_value=20), \
+                patch.object(e, "_mount", return_value=("/", "/run/user", "tmpfs", ["rw"])), \
+                patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)):
+            self.assertFalse(e._check_mount(U, 1, 2))
+        for fs in ("ext4", "btrfs"):
+            with patch.object(e, "_mount_id", return_value=20), \
+                    patch.object(e, "_mount", return_value=("/", "/run/user", fs, ["rw"])), \
+                    patch("os.fstatvfs", return_value=SimpleNamespace(f_flag=0)), \
+                    self.assertRaisesRegex(p.Refusal, "session_mount"):
+                e._check_mount(U, 1, 2)
+
+        # Fedora SELinux label alone is not a POSIX ACL refusal
+        with patch("os.listxattr", return_value=["security.selinux"]):
+            e._acl(0)
+        for key in ("system.posix_acl_access", "system.posix_acl_default", "system.nfs4_acl"):
+            with patch("os.listxattr", return_value=[key]), \
+                    self.assertRaisesRegex(p.Refusal, "custom_acl"):
+                e._acl(0)
+
+    def test_unsupported_filesystems_block_without_writes(self):
+        for fs in ("overlay", "nfs", "nfs4", "9p", "fuse.lxcfs", "vfat"):
+            for rule_id in ("tmp", "vartmp", "x11"):
+                state = dict(uid=0, gid=0, mode="0777", inode=10, device=20, ctime_ns=1) if rule_id in ("tmp", "vartmp") else None
+                report, writes = self._run_matrix_case(
+                    only=rule_id,
+                    state=state,
+                    mount_ids=[10, 10],
+                    mount_info=("/", "/", fs, ["rw"]),
+                )
+                row = report["results"][0]
+                self.assertEqual(report["exit_code"], 4, (fs, rule_id, row))
+                self.assertEqual((row["status"], row["reason"]), ("blocked", "filesystem"), (fs, rule_id, row))
+                self.assertEqual(row["completed"], [])
+                self.assertIsNone(row["after"])
+                self.assertEqual(writes, [])
+
+    def test_read_only_mounts_block_without_writes(self):
+        for fs in ("tmpfs", "ext4", "btrfs"):
+            for opts, flag in ((["ro"], 0), (["rw"], os.ST_RDONLY)):
+                report, writes = self._run_matrix_case(
+                    only="x11",
+                    mount_ids=[10, 10],
+                    mount_info=("/", "/", fs, opts),
+                    statvfs_flag=flag,
+                )
+                row = report["results"][0]
+                self.assertEqual(report["exit_code"], 4, (fs, opts, flag, row))
+                self.assertEqual((row["status"], row["reason"]), ("blocked", "read_only"))
+                self.assertEqual(row["completed"], [])
+                self.assertIsNone(row["after"])
+                self.assertEqual(writes, [])
+
+    def test_container_bind_and_separate_mount_refusals_zero_writes(self):
+        cases = [
+            ("x11", [10, 11], ("/", "/tmp/.X11-unix", "tmpfs", ["rw"]), None),
+            ("tmp", [10, 11], ("/var/lib/containers/tmp", "/tmp", "tmpfs", ["rw"]), dict(uid=0, gid=0, mode="0777", inode=1, device=2, ctime_ns=1)),
+            ("tmp", [10, 11], ("/", "/tmp", "ext4", ["rw"]), dict(uid=0, gid=0, mode="0777", inode=1, device=2, ctime_ns=1)),
+            ("tmp", [10, 11], ("/", "/tmp", "btrfs", ["rw"]), dict(uid=0, gid=0, mode="0777", inode=1, device=2, ctime_ns=1)),
+            ("x11", [10, 10], ("/", "/tmp", "ext4", ["rw"]), None),
+            ("x11", [10, 10], ("/", "/tmp", "btrfs", ["rw"]), None),
+            ("x11", [10, 10], ("/", "/mnt/container-tmp", "tmpfs", ["rw"]), None),
+            ("vartmp", [10, 10], ("/", "/srv", "ext4", ["rw"]), dict(uid=0, gid=0, mode="0777", inode=1, device=2, ctime_ns=1)),
+        ]
+        for rule_id, ids, minfo, state in cases:
+            report, writes = self._run_matrix_case(
+                only=rule_id,
+                state=state,
+                mount_ids=ids,
+                mount_info=minfo,
+            )
+            row = report["results"][0]
+            self.assertEqual(report["exit_code"], 4, (rule_id, ids, minfo, row))
+            self.assertEqual((row["status"], row["reason"]), ("blocked", "separate_mount"), (rule_id, ids, minfo, row))
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(writes, [])
+
+    def test_wslg_and_container_markers_block_without_writes(self):
+        markers = ("/.dockerenv", "/run/.containerenv", "/run/systemd/container", "/mnt/wslg")
+        for marker in markers:
+            for rule_id in ("x11", "tmp"):
+                state = dict(uid=0, gid=0, mode="0777", inode=10, device=20, ctime_ns=1) if rule_id == "tmp" else None
+                report, writes = self._run_matrix_case(
+                    only=rule_id,
+                    state=state,
+                    lexists={marker},
+                )
+                row = report["results"][0]
+                self.assertEqual(report["exit_code"], 4, (marker, rule_id, row))
+                self.assertEqual((row["status"], row["reason"]), ("blocked", "non_host"), (marker, rule_id, row))
+                self.assertEqual(row["completed"], [])
+                self.assertIsNone(row["after"])
+                self.assertEqual(writes, [])
+
+    def test_posix_acl_target_and_parent_block_without_writes(self):
+        for key in ("system.posix_acl_access", "system.posix_acl_default"):
+            report, writes = self._run_matrix_case(only="x11", xattrs=[key])
+            row = report["results"][0]
+            self.assertEqual(report["exit_code"], 4)
+            self.assertEqual((row["status"], row["reason"]), ("blocked", "custom_acl"))
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(writes, [])
+
+            with patch("os.fstat", return_value=SimpleNamespace(st_uid=0, st_gid=0, st_mode=0o1777)), \
+                    patch("os.listxattr", return_value=[key]), \
+                    self.assertRaisesRegex(p.Refusal, "custom_acl"):
+                e._parent_trusted(3, "/tmp")
+
+    def test_local_policy_and_parser_refusal_codes(self):
+        conflicts = [
+            ("d", X.path, ["0755", "root", "root"]),
+            ("d", X.path, ["1777", "tom", "root"]),
+            ("a+", "%T/.X11-unix", ["-", "-", "-", "-", "u:alice:rwx"]),
+            ("z", X.path, ["1777", "root", "root"]),
+            ("Z", "/tmp", ["-", "-", "-", "-"]),
+            ("A", "/tmp", ["-", "-", "-", "-"]),
+            ("R", "/tmp", ["-", "-", "-", "-"]),
+            ("L", X.path, ["-", "-", "-", "-", "/run/x11"]),
+            ("d", "/tmp/.*", ["1777", "root", "root"]),
+        ]
+        for bad in conflicts:
+            with self.assertRaisesRegex(p.Refusal, "local_policy_conflict"):
+                p._verify_entries(X.path, [ENTRY, bad])
+
+        for entries in ([], [ENTRY, ENTRY], [("x", X.path, [])], [("X", X.path, [])]):
+            with self.assertRaisesRegex(p.Refusal, "no_unique_policy"):
+                p._verify_entries(X.path, entries)
+
+        with self.assertRaisesRegex(p.Refusal, "config_ambiguous"):
+            p._verify_entries(X.path, [("d", r"/tmp/\.X11-unix", ["1777", "root", "root"])])
+
+        # Exercise real _entries(), _metadata_lines(), and verify_policy() against temp files
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            etc_d = base / "etc_tmpfiles.d"
+            usr_d = base / "usr_tmpfiles.d"
+            etc_d.mkdir()
+            usr_d.mkdir()
+            statoverride = base / "statoverride"
+            fstab = base / "fstab"
+            real_lstat = os.lstat
+            real_fstat = os.fstat
+
+            def trusted_stat(st):
+                return SimpleNamespace(st_mode=st.st_mode & ~0o022, st_uid=0, st_gid=0)
+
+            def patched_lstat(path, *args, **kwargs):
+                st = real_lstat(path, *args, **kwargs)
+                return trusted_stat(st) if str(path).startswith(str(base)) else st
+
+            def patched_fstat(fd, *args, **kwargs):
+                st = real_fstat(fd, *args, **kwargs)
+                try:
+                    target_path = os.readlink(f"/proc/self/fd/{fd}")
+                except OSError:
+                    return st
+                return trusted_stat(st) if target_path.startswith(str(base)) else st
+
+            with patch.object(p, "_CONFIG", (str(etc_d), str(usr_d))):
+                # Masked vendor file yields no_unique_policy
+                (usr_d / "x11.conf").write_text("D! /tmp/.X11-unix 1777 root root 10d\n", encoding="utf-8")
+                (etc_d / "x11.conf").symlink_to("/dev/null")
+                with patch("os.lstat", side_effect=patched_lstat), patch("os.fstat", side_effect=patched_fstat):
+                    with self.assertRaisesRegex(p.Refusal, "no_unique_policy"):
+                        p._verify_entries(X.path, p._entries())
+
+                # Single-field malformed line yields config_ambiguous
+                (etc_d / "x11.conf").unlink()
+                (etc_d / "bad.conf").write_text("d\n", encoding="utf-8")
+                with patch("os.lstat", side_effect=patched_lstat), patch("os.fstat", side_effect=patched_fstat):
+                    with self.assertRaisesRegex(p.Refusal, "config_ambiguous"):
+                        list(p._entries())
+
+                # Invalid UTF-8 yields config_unreadable via verify_policy
+                (etc_d / "bad.conf").write_bytes(b"\xff\xfe\n")
+                with patch("os.lstat", side_effect=patched_lstat), patch("os.fstat", side_effect=patched_fstat):
+                    with self.assertRaisesRegex(p.Refusal, "config_unreadable"):
+                        p.verify_policy(X.path)
+
+                # Unclosed quote yields ValueError -> config_unreadable via verify_policy
+                (etc_d / "bad.conf").write_text('d "/tmp/.X11-unix 1777 root root -\n', encoding="utf-8")
+                with patch("os.lstat", side_effect=patched_lstat), patch("os.fstat", side_effect=patched_fstat):
+                    with self.assertRaisesRegex(p.Refusal, "config_unreadable"):
+                        p.verify_policy(X.path)
+
+                # Oversized .conf (> 1 MiB) yields config_too_large
+                (etc_d / "bad.conf").write_bytes(b"#" * (1024 * 1024 + 1))
+                with patch("os.lstat", side_effect=patched_lstat), patch("os.fstat", side_effect=patched_fstat):
+                    with self.assertRaisesRegex(p.Refusal, "config_too_large"):
+                        list(p._entries())
+
+                # Non-root / group-writable directory or file yields config_untrusted
+                (etc_d / "bad.conf").write_text("D! /tmp/.X11-unix 1777 root root -\n", encoding="utf-8")
+                with patch("os.lstat", return_value=SimpleNamespace(st_mode=0o040775, st_uid=0)), \
+                        self.assertRaisesRegex(p.Refusal, "config_untrusted"):
+                    list(p._entries())
+                with patch("os.lstat", side_effect=patched_lstat), \
+                        patch("os.fstat", return_value=SimpleNamespace(st_mode=0o100644, st_uid=1000)):
+                    with self.assertRaisesRegex(p.Refusal, "config_untrusted"):
+                        list(p._entries())
+
+                # Clean up bad.conf and check Ubuntu dpkg statoverride + /etc/fstab mount overrides
+                (etc_d / "bad.conf").unlink()
+                real_meta = p._metadata_lines
+
+                def fake_meta(path):
+                    if str(path) == "/var/lib/dpkg/statoverride":
+                        return real_meta(statoverride)
+                    if str(path) == "/etc/fstab":
+                        return real_meta(fstab)
+                    return real_meta(path)
+
+                statoverride.write_text("root root 755 /tmp/.X11-unix\n", encoding="utf-8")
+                fstab.write_text("", encoding="utf-8")
+                with patch("os.lstat", side_effect=patched_lstat), \
+                        patch("os.fstat", side_effect=patched_fstat), \
+                        patch.object(p, "_metadata_lines", side_effect=fake_meta):
+                    with self.assertRaisesRegex(p.Refusal, "dpkg_override"):
+                        p.verify_policy(X.path)
+
+                statoverride.write_text("", encoding="utf-8")
+                for opt in ("mode=1777", "uid=0", "gid=0", "bind", "rbind"):
+                    fstab.write_text(f"tmpfs /tmp/.X11-unix tmpfs {opt} 0 0\n", encoding="utf-8")
+                    with patch("os.lstat", side_effect=patched_lstat), \
+                            patch("os.fstat", side_effect=patched_fstat), \
+                            patch.object(p, "_metadata_lines", side_effect=fake_meta):
+                        with self.assertRaisesRegex(p.Refusal, "mount_override", msg=opt):
+                            p.verify_policy(X.path)
+
+        # Full run(apply=True) preserves zero writes for every refusal code
+        for code in (
+            "local_policy_conflict",
+            "no_unique_policy",
+            "config_ambiguous",
+            "config_untrusted",
+            "config_too_large",
+            "config_unreadable",
+            "dpkg_override",
+            "mount_override",
+        ):
+            report, writes = self._run_matrix_case(only="x11", verify_policy_fn=p.Refusal(code))
+            row = report["results"][0]
+            self.assertEqual(report["exit_code"], 4, code)
+            self.assertEqual((row["status"], row["reason"]), ("blocked", code))
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(writes, [])
+
+    def test_unprivileged_execution_refuses_writes(self):
+        for rule_id in ("tmp", "vartmp", "x11", "ice", "xim", "font"):
+            state = dict(uid=0, gid=0, mode="0777", inode=10, device=20, ctime_ns=1) if rule_id in ("tmp", "vartmp") else None
+            report, writes = self._run_matrix_case(only=rule_id, state=state, euid=1000)
+            row = report["results"][0]
+            self.assertEqual(report["exit_code"], 3, rule_id)
+            self.assertEqual((row["status"], row["reason"]), ("needs_root", "admin_required"))
+            self.assertEqual(row["completed"], [])
+            self.assertIsNone(row["after"])
+            self.assertEqual(writes, [])
+
+        # runtime: wrong XDG_RUNTIME_DIR -> skipped/no_local_session
+        report, writes = self._run_matrix_case(
+            only="runtime",
+            euid=1000,
+            state=dict(uid=1000, gid=1000, mode="0755", inode=10, device=20, ctime_ns=1),
+            extra_env={"XDG_RUNTIME_DIR": "/run/user/9999"},
+        )
+        row = report["results"][0]
+        self.assertEqual((row["status"], row["reason"]), ("skipped", "no_local_session"))
+        self.assertEqual(row["completed"], [])
+        self.assertIsNone(row["after"])
+        self.assertEqual(writes, [])
+
+        # runtime: foreign owner -> blocked/session_owner
+        report, writes = self._run_matrix_case(
+            only="runtime",
+            euid=1000,
+            state=dict(uid=1001, gid=1001, mode="0755", inode=10, device=20, ctime_ns=1),
+            extra_env={"XDG_RUNTIME_DIR": "/run/user/1000"},
+        )
+        row = report["results"][0]
+        self.assertEqual(report["exit_code"], 4)
+        self.assertEqual((row["status"], row["reason"]), ("blocked", "session_owner"))
+        self.assertEqual(row["completed"], [])
+        self.assertIsNone(row["after"])
+        self.assertEqual(writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
