@@ -33,7 +33,7 @@ exec unshare --user --map-root-user --mount --fork -- /bin/bash -euc '
         elif [[ -d $p ]]; then bind_readonly "$p" "$p"; fi
     done
     bind_readonly "$FIXACCESS_TEST_PACKAGE" /test
-    for p in /tmp /etc /var /usr/lib/tmpfiles.d /run /dev/shm; do
+    for p in /tmp /etc /var /usr/lib/tmpfiles.d /run /dev/shm /mnt; do
         if [[ ! -d "$stage$p" ]]; then mkdir -p "$stage$p"; fi
         mount -t tmpfs -o mode=0755,size=4m,nosuid,nodev,noexec fixaccess-test "$stage$p"
     done
